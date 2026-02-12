@@ -1,0 +1,217 @@
+// prisma/auth/schema.prisma
+// This schema is the single source of truth for the User table and all authentication/identity models.
+// It owns the "users" table and related RBAC, sessions, devices, OTP, audit, and IP blacklist.
+// Run migrations from this schema only.
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../../src/generated/auth-client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ──────────────────────────────────────────────
+// User & Identity
+// ──────────────────────────────────────────────
+
+model User {
+  id                String    @id @default(uuid()) @db.Uuid
+  email             String    @unique @db.VarChar(255)
+  passwordHash      String    @map("password_hash") @db.VarChar(255)
+  firstName         String    @map("first_name") @db.VarChar(100)
+  lastName          String    @map("last_name") @db.VarChar(100)
+  isEmailVerified   Boolean   @default(false) @map("is_email_verified")
+  isActive          Boolean   @default(true) @map("is_active")
+  isBanned          Boolean   @default(false) @map("is_banned")
+  bannedReason      String?   @map("banned_reason") @db.Text
+  agreementAccepted Boolean   @default(false) @map("agreement_accepted")
+  agreementVersion  String?   @map("agreement_version") @db.VarChar(20)
+  lastLoginAt       DateTime? @map("last_login_at") @db.Timestamptz()
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz()
+  deletedAt         DateTime? @map("deleted_at") @db.Timestamptz()
+
+  // Relations (auth domain)
+  sessions   Session[]
+  otpRecords OtpRecord[]
+  devices    Device[]
+  userRoles  UserRole[]
+  auditLogs  AuditLog[]
+
+  @@index([email])
+  @@index([isActive, isBanned])
+  @@index([deletedAt])
+  @@map("users")
+}
+
+// ──────────────────────────────────────────────
+// RBAC — Roles & Permissions
+// ──────────────────────────────────────────────
+
+model Role {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique @db.VarChar(50)
+  description String?  @db.VarChar(255)
+  isDefault   Boolean  @default(false) @map("is_default")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+
+  // Relations (auth domain)
+  rolePermissions RolePermission[]
+  userRoles       UserRole[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(uuid()) @db.Uuid
+  action      String   @db.VarChar(100)
+  resource    String   @db.VarChar(100)
+  description String?  @db.VarChar(255)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  // Relations (auth domain)
+  rolePermissions RolePermission[]
+
+  @@unique([action, resource])
+  @@map("permissions")
+}
+
+model RolePermission {
+  id           String   @id @default(uuid()) @db.Uuid
+  roleId       String   @map("role_id") @db.Uuid
+  permissionId String   @map("permission_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model UserRole {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  roleId    String   @map("role_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, roleId])
+  @@map("user_roles")
+}
+
+// ──────────────────────────────────────────────
+// Sessions & Devices
+// ──────────────────────────────────────────────
+
+model Session {
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @map("user_id") @db.Uuid
+  jti          String    @unique @db.VarChar(255)
+  ipAddress    String    @map("ip_address") @db.VarChar(45)
+  userAgent    String?   @map("user_agent") @db.Text
+  deviceId     String?   @map("device_id") @db.Uuid
+  isRevoked    Boolean   @default(false) @map("is_revoked")
+  revokedAt    DateTime? @map("revoked_at") @db.Timestamptz()
+  expiresAt    DateTime  @map("expires_at") @db.Timestamptz()
+  lastActiveAt DateTime  @default(now()) @map("last_active_at") @db.Timestamptz()
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device Device? @relation(fields: [deviceId], references: [id], onDelete: SetNull)
+
+  @@index([userId, isRevoked])
+  @@index([jti])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model Device {
+  id            String   @id @default(uuid()) @db.Uuid
+  userId        String   @map("user_id") @db.Uuid
+  fingerprint   String   @db.VarChar(255)
+  deviceName    String?  @map("device_name") @db.VarChar(255)
+  deviceType    String?  @map("device_type") @db.VarChar(50)
+  os            String?  @db.VarChar(100)
+  browser       String?  @db.VarChar(100)
+  lastIpAddress String?  @map("last_ip_address") @db.VarChar(45)
+  lastUsedAt    DateTime @default(now()) @map("last_used_at") @db.Timestamptz()
+  isTrusted     Boolean  @default(false) @map("is_trusted")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessions Session[]
+
+  @@unique([userId, fingerprint])
+  @@map("devices")
+}
+
+// ──────────────────────────────────────────────
+// OTP
+// ──────────────────────────────────────────────
+
+model OtpRecord {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  code      String    @db.VarChar(10)
+  purpose   String    @db.VarChar(50) // EMAIL_VERIFICATION, PASSWORD_RESET, LOGIN_2FA
+  attempts  Int       @default(0)
+  isUsed    Boolean   @default(false) @map("is_used")
+  usedAt    DateTime? @map("used_at") @db.Timestamptz()
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz()
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose, isUsed])
+  @@index([expiresAt])
+  @@map("otp_records")
+}
+
+// ──────────────────────────────────────────────
+// Audit Log (JSONB metadata)
+// ──────────────────────────────────────────────
+
+model AuditLog {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String?  @map("user_id") @db.Uuid
+  action    String   @db.VarChar(100) // SIGNUP, LOGIN, LOGOUT, OTP_VERIFY, etc.
+  resource  String?  @db.VarChar(100)
+  ipAddress String?  @map("ip_address") @db.VarChar(45)
+  userAgent String?  @map("user_agent") @db.Text
+  status    String   @db.VarChar(20) // SUCCESS, FAILURE, BLOCKED
+  metadata  Json?    @db.JsonB
+  traceId   String?  @map("trace_id") @db.VarChar(64)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([action])
+  @@index([createdAt])
+  @@index([status])
+  @@map("audit_logs")
+}
+
+// ──────────────────────────────────────────────
+// IP Blacklist
+// ──────────────────────────────────────────────
+
+model IpBlacklist {
+  id        String    @id @default(uuid()) @db.Uuid
+  ipAddress String    @unique @map("ip_address") @db.VarChar(45)
+  reason    String?   @db.Text
+  bannedBy  String?   @map("banned_by") @db.Uuid
+  expiresAt DateTime? @map("expires_at") @db.Timestamptz()
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+
+  @@index([ipAddress])
+  @@index([expiresAt])
+  @@map("ip_blacklist")
+}

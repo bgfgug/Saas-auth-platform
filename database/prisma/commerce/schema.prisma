@@ -1,0 +1,419 @@
+// prisma/commerce/schema.prisma
+// This schema is the single source of truth for all commerce‑domain models.
+// It does NOT own the "users" table; it only reads it. The exact scalar fields
+// of the User model are duplicated to enable Prisma's query engine.
+// Auth‑specific relation fields (sessions, devices, etc.) are OMITTED because
+// they are not defined in this schema and would cause validation errors.
+// Commerce migrations must NEVER create or alter the "users" table.
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+  output          = "../../src/generated/commerce-client"
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [postgis] // Enable PostGIS for geospatial queries
+}
+
+// ──────────────────────────────────────────────
+// Enums (Commerce specific)
+// ──────────────────────────────────────────────
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  PREPARING
+  READY_FOR_PICKUP
+  PICKED_UP
+  DELIVERING
+  DELIVERED
+  CANCELLED
+  REFUNDED
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  SUCCESS
+  FAILED
+  REFUNDED
+}
+
+enum PaymentMethod {
+  CARD
+  UPI
+  NETBANKING
+  WALLET
+  COD
+}
+
+enum NotificationType {
+  ORDER
+  PAYMENT
+  DRIVER
+  SYSTEM
+  PROMOTIONAL
+}
+
+enum DiscountType {
+  PERCENTAGE
+  FIXED
+}
+
+// ──────────────────────────────────────────────
+// User – exact copy of scalar fields from auth schema,
+// with ADDITIONAL commerce relations appended.
+// Auth‑specific relations (sessions, devices, etc.) are intentionally omitted
+// because they are not defined in this schema.
+// ──────────────────────────────────────────────
+
+model User {
+  id                String    @id @default(uuid()) @db.Uuid
+  email             String    @unique @db.VarChar(255)
+  passwordHash      String    @map("password_hash") @db.VarChar(255)
+  firstName         String    @map("first_name") @db.VarChar(100)
+  lastName          String    @map("last_name") @db.VarChar(100)
+  isEmailVerified   Boolean   @default(false) @map("is_email_verified")
+  isActive          Boolean   @default(true) @map("is_active")
+  isBanned          Boolean   @default(false) @map("is_banned")
+  bannedReason      String?   @map("banned_reason") @db.Text
+  agreementAccepted Boolean   @default(false) @map("agreement_accepted")
+  agreementVersion  String?   @map("agreement_version") @db.VarChar(20)
+  lastLoginAt       DateTime? @map("last_login_at") @db.Timestamptz()
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz()
+  deletedAt         DateTime? @map("deleted_at") @db.Timestamptz()
+
+  // --- Commerce relations ---
+  vendors       Vendor[]
+  drivers       Driver[]
+  orders        Order[]
+  cart          Cart?
+  wishlist      Wishlist?
+  notifications Notification[]
+
+  @@index([email])
+  @@index([isActive, isBanned])
+  @@index([deletedAt])
+  @@map("users")
+}
+
+// ──────────────────────────────────────────────
+// Vendor
+// ──────────────────────────────────────────────
+
+model Vendor {
+  id              String   @id @default(uuid()) @db.Uuid
+  userId          String   @unique @map("user_id") @db.Uuid
+  businessName    String   @map("business_name") @db.VarChar(255)
+  businessAddress String   @map("business_address") @db.Text
+  gstNumber       String?  @unique @map("gst_number") @db.VarChar(50)
+  rating          Float    @default(0)
+  totalOrders     Int      @default(0) @map("total_orders")
+  metadata        Json?    @db.JsonB
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz()
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Restrict)
+  products Product[]
+  orders   Order[]
+
+  @@map("vendors")
+  @@index([userId])
+  @@index([rating])
+  @@index([deletedAt])
+}
+
+// ──────────────────────────────────────────────
+// Product
+// ──────────────────────────────────────────────
+
+model Product {
+  id          String   @id @default(uuid()) @db.Uuid
+  vendorId    String   @map("vendor_id") @db.Uuid
+  name        String   @db.VarChar(255)
+  description String?  @db.Text
+  price       Decimal  @db.Decimal(10,2)
+  stock       Int      @default(0)
+  category    String   @db.VarChar(100)
+  images      String[] @db.Text[]
+  metadata    Json?    @db.JsonB
+  isActive    Boolean  @default(true) @map("is_active")
+  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz()
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+
+  vendor      Vendor     @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  orderItems  OrderItem[]
+  cartItems   CartItem[]
+  wishlistItems WishlistItem[]
+
+  @@unique([vendorId, name])
+  @@map("products")
+  @@index([vendorId, isActive])
+  @@index([category, isActive])
+  @@index([deletedAt])
+  @@index([metadata], type: Gin)
+}
+
+// ──────────────────────────────────────────────
+// Driver
+// ──────────────────────────────────────────────
+
+model Driver {
+  id                String   @id @default(uuid()) @db.Uuid
+  userId            String   @unique @map("user_id") @db.Uuid
+  vehicleType       String   @map("vehicle_type") @db.VarChar(50)
+  vehicleNumber     String   @unique @map("vehicle_number") @db.VarChar(50)
+  licenseNumber     String   @unique @map("license_number") @db.VarChar(50)
+  currentLatitude   Float?   @map("current_latitude")
+  currentLongitude  Float?   @map("current_longitude")
+  isAvailable       Boolean  @default(true) @map("is_available")
+  rating            Float    @default(0)
+  totalDeliveries   Int      @default(0) @map("total_deliveries")
+  metadata          Json?    @db.JsonB
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+  deletedAt         DateTime? @map("deleted_at") @db.Timestamptz()
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Restrict)
+  orders Order[]
+
+  @@map("drivers")
+  @@index([userId])
+  @@index([isAvailable])
+  @@index([rating])
+  @@index([deletedAt])
+}
+
+// ──────────────────────────────────────────────
+// Order
+// ──────────────────────────────────────────────
+
+model Order {
+  id                String      @id @default(uuid()) @db.Uuid
+  userId            String      @map("user_id") @db.Uuid
+  vendorId          String      @map("vendor_id") @db.Uuid
+  driverId          String?     @map("driver_id") @db.Uuid
+  status            OrderStatus @default(PENDING)
+  totalAmount       Decimal     @db.Decimal(10,2) @map("total_amount")
+  discountAmount    Decimal     @default(0) @db.Decimal(10,2) @map("discount_amount")
+  finalAmount       Decimal     @db.Decimal(10,2) @map("final_amount")
+  deliveryAddress   String      @map("delivery_address") @db.Text
+  deliveryLatitude  Float       @map("delivery_latitude")
+  deliveryLongitude Float       @map("delivery_longitude")
+  notes             String?     @db.Text
+  metadata          Json?       @db.JsonB
+  createdAt         DateTime    @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt         DateTime    @updatedAt @map("updated_at") @db.Timestamptz()
+  deletedAt         DateTime?   @map("deleted_at") @db.Timestamptz()
+
+  user   User        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  vendor Vendor      @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  driver Driver?     @relation(fields: [driverId], references: [id], onDelete: SetNull)
+  items  OrderItem[]
+  payment Payment?
+
+  @@map("orders")
+  @@index([userId])
+  @@index([vendorId, status])
+  @@index([driverId, status])
+  @@index([status, createdAt(sort: Desc)])
+  @@index([createdAt])
+  @@index([deletedAt])
+}
+
+// ──────────────────────────────────────────────
+// OrderItem
+// ──────────────────────────────────────────────
+
+model OrderItem {
+  id        String   @id @default(uuid()) @db.Uuid
+  orderId   String   @map("order_id") @db.Uuid
+  productId String   @map("product_id") @db.Uuid
+  quantity  Int
+  price     Decimal  @db.Decimal(10,2)
+  subtotal  Decimal  @db.Decimal(10,2)
+  metadata  Json?    @db.JsonB
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@unique([orderId, productId])
+  @@map("order_items")
+  @@index([orderId])
+  @@index([productId])
+}
+
+// ──────────────────────────────────────────────
+// Payment
+// ──────────────────────────────────────────────
+
+model Payment {
+  id              String        @id @default(uuid()) @db.Uuid
+  orderId         String        @unique @map("order_id") @db.Uuid
+  amount          Decimal       @db.Decimal(10,2)
+  method          PaymentMethod
+  status          PaymentStatus @default(PENDING)
+  gatewayTxnId    String?       @unique @map("gateway_txn_id") @db.VarChar(255)
+  gatewayResponse Json?         @db.JsonB @map("gateway_response")
+  metadata        Json?         @db.JsonB
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt       DateTime      @updatedAt @map("updated_at") @db.Timestamptz()
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@map("payments")
+  @@index([orderId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+// ──────────────────────────────────────────────
+// Cart
+// ──────────────────────────────────────────────
+
+model Cart {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @unique @map("user_id") @db.Uuid
+  metadata  Json?    @db.JsonB
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+
+  user  User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items CartItem[]
+
+  @@map("carts")
+  @@index([userId])
+}
+
+model CartItem {
+  id        String   @id @default(uuid()) @db.Uuid
+  cartId    String   @map("cart_id") @db.Uuid
+  productId String   @map("product_id") @db.Uuid
+  quantity  Int
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+
+  cart    Cart    @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@unique([cartId, productId])
+  @@map("cart_items")
+  @@index([cartId])
+  @@index([productId])
+}
+
+// ──────────────────────────────────────────────
+// Wishlist
+// ──────────────────────────────────────────────
+
+model Wishlist {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @unique @map("user_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+
+  user  User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items WishlistItem[]
+
+  @@map("wishlists")
+  @@index([userId])
+}
+
+model WishlistItem {
+  id         String   @id @default(uuid()) @db.Uuid
+  wishlistId String   @map("wishlist_id") @db.Uuid
+  productId  String   @map("product_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  wishlist Wishlist @relation(fields: [wishlistId], references: [id], onDelete: Cascade)
+  product  Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@unique([wishlistId, productId])
+  @@map("wishlist_items")
+  @@index([wishlistId])
+  @@index([productId])
+}
+
+// ──────────────────────────────────────────────
+// Discount
+// ──────────────────────────────────────────────
+
+model Discount {
+  id          String       @id @default(uuid()) @db.Uuid
+  code        String       @unique @db.VarChar(50)
+  description String?      @db.Text
+  type        DiscountType
+  value       Decimal      @db.Decimal(10,2)
+  minAmount   Decimal?     @db.Decimal(10,2) @map("min_amount")
+  maxDiscount Decimal?     @db.Decimal(10,2) @map("max_discount")
+  validFrom   DateTime     @map("valid_from") @db.Timestamptz()
+  validUntil  DateTime     @map("valid_until") @db.Timestamptz()
+  usageLimit  Int?         @map("usage_limit")
+  usageCount  Int          @default(0) @map("usage_count")
+  isActive    Boolean      @default(true) @map("is_active")
+  metadata    Json?        @db.JsonB
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt   DateTime     @updatedAt @map("updated_at") @db.Timestamptz()
+  deletedAt   DateTime?    @map("deleted_at") @db.Timestamptz()
+
+  @@map("discounts")
+  @@index([code, isActive])
+  @@index([validFrom, validUntil])
+  @@index([deletedAt])
+  @@index([metadata], type: Gin)
+}
+
+// ──────────────────────────────────────────────
+// Notification
+// ──────────────────────────────────────────────
+
+model Notification {
+  id        String           @id @default(uuid()) @db.Uuid
+  userId    String           @map("user_id") @db.Uuid
+  type      NotificationType
+  title     String           @db.VarChar(255)
+  message   String           @db.Text
+  isRead    Boolean          @default(false) @map("is_read")
+  eventId   String?          @unique @map("event_id") @db.VarChar(64)
+  metadata  Json?            @db.JsonB
+  createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt DateTime         @updatedAt @map("updated_at") @db.Timestamptz()
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("notifications")
+  @@index([userId, isRead, createdAt(sort: Desc)])
+  @@index([eventId])
+  @@index([createdAt])
+}
+
+// ──────────────────────────────────────────────
+// Outbox Event (for reliable event publishing)
+// ──────────────────────────────────────────────
+
+model OutboxEvent {
+  id            String   @id @default(uuid()) @db.Uuid
+  aggregateId   String   @map("aggregate_id") @db.VarChar(64)
+  aggregateType String   @map("aggregate_type") @db.VarChar(50)
+  eventType     String   @map("event_type") @db.VarChar(50)
+  payload       Json     @db.JsonB
+  status        String   @default("PENDING") @db.VarChar(20) // PENDING, PROCESSING, COMPLETED, FAILED, DLQ
+  retryCount    Int      @default(0) @map("retry_count")
+  maxRetries    Int      @default(3) @map("max_retries")
+  error         String?  @db.Text
+  processedAt   DateTime? @map("processed_at") @db.Timestamptz()
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+
+  @@map("outbox_events")
+  @@index([status, createdAt])
+  @@index([aggregateId, aggregateType])
+  @@index([createdAt])
+}

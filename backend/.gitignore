@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env
+.env.development
+.env.production
+certs/
+logs/
+*.log
+.DS_Store
+coverage/
